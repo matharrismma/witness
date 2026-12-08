@@ -10,6 +10,7 @@ an HTTPServer for deployment. The .org face opens the Gate by default (the Word 
   GET  /health                {ok, surface, commit, doors}
   POST /console  {text}       the Console payload as JSON (for agents)
   GET  /mesh | /groups | /teachings | /decks     a read surface, as JSON
+  *    /mcp, /mcp/...         the agents' door: carried to the engine whole (method, body, MCP headers)
 """
 from __future__ import annotations
 
@@ -153,35 +154,70 @@ def handle(method: str, path: str, query: str = "", body: Optional[Dict[str, Any
         return _json(503, {"error": "the core is unavailable; nothing was fabricated", "detail": str(e)})
 
 
-def main() -> int:
-    import os
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    host = os.environ.get("NH_ORG_HOST", "127.0.0.1")
-    port = int(os.environ.get("NH_ORG_PORT", "8010"))
-    gate = os.environ.get("NH_ORG_GATE", "1") not in ("0", "false", "no")
+def is_mcp(path: str) -> bool:
+    """The agents' door: /mcp and every door under it (/mcp/witness, a mounted plane). Not /mcp.html, a page."""
+    return path == "/mcp" or path.startswith("/mcp/")
+
+
+def handle_mcp(method: str, path: str, query: str = "", headers: Optional[Dict[str, str]] = None,
+               raw: bytes = b"", *, client: Optional[CoreClient] = None,
+               forwarded_for: Optional[str] = None) -> Tuple[int, Dict[str, str], bytes]:
+    """Carry one MCP request to the engine whole and return (status, headers, bytes): the method, the body's
+    bytes and the MCP headers go through, and the engine's session id, protocol and CORS headers come back
+    (2026-12-08: through handle() the preflight met a 501 and no session id ever came back). The engine
+    answers for itself, refusals included; an engine that does not answer is an honest 503."""
+    client = client or CoreClient(forwarded_for=forwarded_for)
+    try:
+        return client.mcp(method, path, query, headers, raw)
+    except CoreUnavailable as e:
+        return (503, {"Content-Type": "application/json; charset=utf-8"},
+                json.dumps({"error": "the core is unavailable; nothing was fabricated", "detail": str(e)}).encode())
+
+
+def make_handler(gate: bool = True):
+    """The HTTP handler main() binds: every path through handle(), except the agents' door, which goes whole
+    through handle_mcp() for each method MCP uses. Any other method, or OPTIONS and DELETE elsewhere, is 501
+    as before."""
+    from http.server import BaseHTTPRequestHandler
+    from urllib.parse import urlsplit
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
+        def _body(self) -> bytes:
+            n = int(self.headers.get("content-length") or 0)
+            return self.rfile.read(n) if n else b""
+
+        def _send(self, status: int, headers: Dict[str, str], data: bytes):
+            self.send_response(status)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            self.send_header("content-length", str(len(data)))
+            self.send_header("x-content-type-options", "nosniff")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
         def _serve(self, method: str):
-            from urllib.parse import urlsplit
             u = urlsplit(self.path)
+            if is_mcp(u.path):
+                raw = self._body()
+                self._send(*handle_mcp(method, u.path, u.query, dict(self.headers.items()), raw,
+                                       forwarded_for=self.headers.get("x-forwarded-for")))
+                return
+            if method not in ("GET", "POST"):
+                self.send_error(501, f"Unsupported method ({method!r})")
+                return
             body = None
             if method == "POST":
-                n = int(self.headers.get("content-length") or 0)
-                raw = self.rfile.read(n) if n else b""
+                raw = self._body()
                 try:
                     body = json.loads(raw or b"{}")
                 except (ValueError, TypeError):
                     body = {}
             status, ctype, data = handle(method, u.path, u.query, body, gate_open=gate,
                                          forwarded_for=self.headers.get("x-forwarded-for"))
-            self.send_response(status)
-            self.send_header("content-type", ctype)
-            self.send_header("content-length", str(len(data)))
-            self.send_header("x-content-type-options", "nosniff")
-            self.end_headers()
-            self.wfile.write(data)
+            self._send(status, {"content-type": ctype}, data)
 
         def do_GET(self):
             self._serve("GET")
@@ -189,10 +225,25 @@ def main() -> int:
         def do_POST(self):
             self._serve("POST")
 
+        def do_DELETE(self):
+            self._serve("DELETE")
+
+        def do_OPTIONS(self):
+            self._serve("OPTIONS")
+
         def log_message(self, *a):  # quiet by default
             pass
 
-    srv = ThreadingHTTPServer((host, port), Handler)
+    return Handler
+
+
+def main() -> int:
+    import os
+    from http.server import ThreadingHTTPServer
+    host = os.environ.get("NH_ORG_HOST", "127.0.0.1")
+    port = int(os.environ.get("NH_ORG_PORT", "8010"))
+    gate = os.environ.get("NH_ORG_GATE", "1") not in ("0", "false", "no")
+    srv = ThreadingHTTPServer((host, port), make_handler(gate))
     print(f"witness serving on http://{host}:{port} (gate_open={gate}) → core {CoreClient().t.base}")
     try:
         srv.serve_forever()

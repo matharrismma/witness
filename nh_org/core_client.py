@@ -199,6 +199,42 @@ class HttpTransport:
                 raise CoreUnavailable(f"{url}: {e}") from e
         raise CoreUnavailable(url)
 
+    # THE AGENTS' DOOR, CARRIED WHOLE (2026-12-08). /mcp on .org went through passthrough(), which sends only a
+    # re-serialized JSON body and hands back only the content type, for GET and POST alone. So a browser's
+    # preflight met this app's 501, initialize came back with no Mcp-Session-Id (no .org client ever held a
+    # session), the client's Origin never reached the engine's DNS-rebinding check, and its Accept never chose
+    # the stream. These are the headers the engine's Streamable-HTTP door reads and writes; nothing else crosses.
+    MCP_REQUEST_HEADERS = ("Content-Type", "Accept", "Origin", "Mcp-Session-Id", "MCP-Protocol-Version",
+                           "Last-Event-ID", "Access-Control-Request-Method", "Access-Control-Request-Headers")
+    MCP_RESPONSE_HEADERS = ("Content-Type", "Mcp-Session-Id", "MCP-Protocol-Version", "Allow", "Cache-Control",
+                            "Retry-After", "Access-Control-Allow-Origin", "Access-Control-Allow-Methods",
+                            "Access-Control-Allow-Headers", "Access-Control-Expose-Headers",
+                            "Access-Control-Max-Age")
+
+    def mcp(self, method: str, path: str, query: str = "", headers: Optional[Dict[str, str]] = None,
+            raw: bytes = b""):
+        """One MCP request, carried to the keeping's engine as it came: the method (GET, POST, DELETE, OPTIONS),
+        the body's bytes unread (a batch, or a body that does not parse, reaches the engine as sent), and the
+        MCP headers both ways. Returns (status, headers, bytes); the engine's own status stands, 4xx and 5xx
+        included. ONE attempt: a POST may have run a tool before its answer was lost, so it is never sent twice
+        (an MCP client retries itself). No answer at all raises CoreUnavailable."""
+        given = {k.lower(): v for k, v in (headers or {}).items() if v}
+        fwd = {k: given[k.lower()] for k in self.MCP_REQUEST_HEADERS if k.lower() in given}
+        url = f"{self.base}{path}" + (f"?{query}" if query else "")
+        req = urllib.request.Request(url, data=(raw if method in ("POST", "PUT", "PATCH") else None),
+                                     headers=self._headers(fwd), method=method)
+
+        def kept(h) -> Dict[str, str]:
+            return {k: h.get(k) for k in self.MCP_RESPONSE_HEADERS if h.get(k) is not None}
+
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return resp.status, kept(resp.headers), resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, kept(e.headers or {}), (e.read() or b"")
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            raise CoreUnavailable(f"{url}: {e}") from e
+
     def post_raw(self, path: str, body: Dict[str, Any], query: str = ""):
         """POST expecting a raw (possibly binary) response. Returns (status, bytes, content_type).
         Used by the voice door (/speak returns audio/mpeg, or 503 when the ceiling is unavailable —
@@ -295,6 +331,11 @@ class CoreClient:
         """Forward a request to the core verbatim → (status, content_type, bytes). The .org front
         hands the core every path it does not own, so the full witness site stays reachable."""
         return self.t.passthrough(method, path, query, body)
+
+    def mcp(self, method: str, path: str, query: str = "", headers: Optional[Dict[str, str]] = None,
+            raw: bytes = b""):
+        """The agents' door (/mcp and below), carried whole: see HttpTransport.mcp."""
+        return self.t.mcp(method, path, query, headers, raw)
 
     def ask(self, text: str, *, thread_id: Optional[str] = None,
             gate_open: bool = False) -> Dict[str, Any]:
