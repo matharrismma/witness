@@ -141,13 +141,53 @@ def test_health_names_the_commit_read_once_at_startup(monkeypatch):
     assert json.loads(serve.handle("GET", "/health")[2])["commit"] == "f" * 40
 
 
-def test_landing_is_a_still_page_with_an_ask_box():
-    status, ctype, data = serve.handle("GET", "/")
+class _HomeCore:
+    """A core that serves (or fails to serve) /desk.html, recording every path it is asked for."""
+
+    def __init__(self, answer):
+        self.answer, self.asked = answer, []
+
+    def passthrough(self, method, path, query="", body=None):
+        self.asked.append((method, path))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+DESK = (200, "text/html; charset=utf-8", b"<!doctype html><title>the desk</title><script src=\"/redact.js\"></script>")
+
+
+def _is_still_page(status, ctype, data):
     h = data.decode()
-    assert status == 200 and "text/html" in ctype
-    assert '<form action="/book"' in h
-    assert ":root{--bg" in h and "{{" not in h  # the CSS braces are single, not a stray format string
-    assert "<script" not in h
+    return (status == 200 and "text/html" in ctype and '<form action="/book"' in h
+            and ":root{--bg" in h and "{{" not in h          # the CSS braces are single, not a stray format string
+            and "<script" not in h)
+
+
+def test_the_desk_is_the_org_home(monkeypatch):
+    """The owner, 2026-12-08: "make it the home". / and /index.html are the core's own /desk.html, as on .com."""
+    monkeypatch.delenv("NH_ORG_DESK_HOME", raising=False)
+    for path in ("/", "/index.html"):
+        core = _HomeCore(DESK)
+        assert serve.handle("GET", path, client=CoreClient(core)) == DESK
+        assert core.asked == [("GET", "/desk.html")]
+
+
+def test_the_still_page_stands_when_the_desk_is_off_or_not_handed_back(monkeypatch):
+    """The still landing page is the fallback: when NH_ORG_DESK_HOME is off (nothing is asked of the core), and when
+    the core does not hand back the desk, so the home never answers with an error page."""
+    from nh_org.core_client import CoreUnavailable
+    for off in ("0", "false", "off", "no", " OFF "):
+        monkeypatch.setenv("NH_ORG_DESK_HOME", off)
+        core = _HomeCore(DESK)
+        assert _is_still_page(*serve.handle("GET", "/", client=CoreClient(core)))
+        assert core.asked == []
+    monkeypatch.setenv("NH_ORG_DESK_HOME", "1")
+    for answer in (CoreUnavailable("down"), (404, "application/json", b'{"error":"not found"}'),
+                   (503, "text/html", b"busy"), (200, "application/json", b"{}")):
+        assert _is_still_page(*serve.handle("GET", "/", client=CoreClient(_HomeCore(answer)))), answer
+    # /book with nothing asked is the still page, as before
+    assert _is_still_page(*serve.handle("GET", "/book", client=CoreClient(_HomeCore(DESK))))
 
 
 class _ProxyFake:

@@ -5,7 +5,8 @@ read surfaces as JSON. Every answer is the core's — found, verified, cited —
 The routing is a pure function, `handle(...)`, so it is tested without sockets; `main()` binds it to
 an HTTPServer for deployment. The .org face opens the Gate by default (the Word is woven in).
 
-  GET  /                      the landing page (an ask box → /book)
+  GET  /                      the desk (the engine's /desk.html); the still landing page (an ask box → /book)
+                              when NH_ORG_DESK_HOME=0 or the engine does not hand the desk back
   GET  /book?q=<ask>          the answer as a still E-Ink page (server-rendered)
   GET  /health                {ok, surface, commit, doors}
   POST /console  {text}       the Console payload as JSON (for agents)
@@ -107,6 +108,28 @@ def _page(status: int, h: str) -> Tuple[int, str, bytes]:
     return status, "text/html; charset=utf-8", h.encode("utf-8")
 
 
+def desk_home() -> bool:
+    """Whether / is the desk (the default) or the still page. NH_ORG_DESK_HOME=0 (and a restart) puts the still
+    page back; the desk stays at /desk.html either way, where ask's links point."""
+    import os
+    return os.environ.get("NH_ORG_DESK_HOME", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def home(client: CoreClient) -> Tuple[int, str, bytes]:
+    """THE DESK IS THE .ORG HOME (the owner, 2026-12-08: "make it the home"). / is the engine's own /desk.html,
+    passed through as it is served on .com's home: one page for every door, which speaks the .org face's words
+    (Word first) by the host it is read on. The still page below stays the fallback: shown when the setting is
+    off, and whenever the engine does not hand back the desk, so the home never answers with an error page."""
+    if desk_home():
+        try:
+            status, ctype, data = client.passthrough("GET", "/desk.html")
+        except CoreUnavailable:
+            status, ctype, data = 0, "", b""
+        if status == 200 and "text/html" in (ctype or ""):
+            return status, ctype, data
+    return _page(200, _LANDING)
+
+
 def _query(query: str) -> Dict[str, str]:
     import urllib.parse
     return {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
@@ -123,7 +146,7 @@ def handle(method: str, path: str, query: str = "", body: Optional[Dict[str, Any
     q = _query(query)
     try:
         if method == "GET" and path in ("/", "/index.html"):
-            return _page(200, _LANDING)
+            return home(client)
         if method == "GET" and path == "/health":
             return _json(200, {"ok": True, "surface": "witness", "commit": COMMIT, "doors": list(CORE_DOORS)})
         if method == "GET" and path == "/book":
