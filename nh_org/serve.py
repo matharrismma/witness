@@ -122,7 +122,7 @@ def home(client: CoreClient) -> Tuple[int, str, bytes]:
     off, and whenever the engine does not hand back the desk, so the home never answers with an error page."""
     if desk_home():
         try:
-            status, ctype, data = client.passthrough("GET", "/desk.html")
+            status, ctype, data = client.passthrough("GET", "/desk.html")[:3]
         except CoreUnavailable:
             status, ctype, data = 0, "", b""
         if status == 200 and "text/html" in (ctype or ""):
@@ -171,8 +171,9 @@ def handle(method: str, path: str, query: str = "", body: Optional[Dict[str, Any
         # THE .ORG FRONT: the app owns the enriched surfaces above; everything else is the core's —
         # the full witness site and its endpoints (/bible, /passage, /search, …) — passed through
         # verbatim so .org stays whole. Not a composed door; a transparent proxy to the one engine.
-        status, ctype, data = client.passthrough(method, path, query, body)
-        return status, ctype or "application/octet-stream", data
+        # A redirect comes back with a fourth element, its Location, which the handler sends on (2026-12-08).
+        answer = client.passthrough(method, path, query, body)
+        return (answer[0], answer[1] or "application/octet-stream", answer[2], *answer[3:])
     except CoreUnavailable as e:
         return _json(503, {"error": "the core is unavailable; nothing was fabricated", "detail": str(e)})
 
@@ -238,9 +239,9 @@ def make_handler(gate: bool = True):
                     body = json.loads(raw or b"{}")
                 except (ValueError, TypeError):
                     body = {}
-            status, ctype, data = handle(method, u.path, u.query, body, gate_open=gate,
-                                         forwarded_for=self.headers.get("x-forwarded-for"))
-            self._send(status, {"content-type": ctype}, data)
+            status, ctype, data, *more = handle(method, u.path, u.query, body, gate_open=gate,
+                                                forwarded_for=self.headers.get("x-forwarded-for"))
+            self._send(status, {"content-type": ctype, **(more[0] if more else {})}, data)
 
         def do_GET(self):
             self._serve("GET")

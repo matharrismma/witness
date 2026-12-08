@@ -43,6 +43,25 @@ class CoreUnavailable(RuntimeError):
     """The core could not be reached. The .org app must degrade honestly, never fabricate a verdict."""
 
 
+class _HandBack(urllib.request.HTTPRedirectHandler):
+    """A redirect the core answers to a PASSED-THROUGH request goes back to the browser, never followed here.
+
+    urllib followed it inside this app, so on .org a retired page served its successor at the old address, and
+    /x served /x.html's page at /x: two addresses for one page, where .com answers 301 (2026-12-08, one address
+    per page). Only a request marked `hand_back_redirects` is handed back; every other call this app makes (the
+    composed doors, which read JSON) follows as before. The redirect then reaches the passthrough as an
+    HTTPError carrying its status and Location."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if getattr(req, "hand_back_redirects", False):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# The process's opener: the stdlib's own, with the redirect handler above in place of the default one.
+urllib.request.install_opener(urllib.request.build_opener(_HandBack))
+
+
 class HttpTransport:
     """The real door: one POST to the core over HTTP. stdlib only — no third-party client."""
 
@@ -169,13 +188,15 @@ class HttpTransport:
         raised. This is a transparent proxy, not a composed door, so it carries no fixed path. One
         fallback: a seal V3 answers 404 for (GET /s/<hash>, GET /seal?hash=<hash>) is asked of the
         keeping's engine, whose answer is returned unchanged (see _asks_the_keeping)."""
-        status, ctype, data = self._passthrough_at(self._base_for(path), method, path, query, body)
-        if status == 404 and self._asks_the_keeping(method, path, query):
+        answer = self._passthrough_at(self._base_for(path), method, path, query, body)
+        if answer[0] == 404 and self._asks_the_keeping(method, path, query):
             return self._passthrough_at(self.base, method, path, query, body)
-        return status, ctype, data
+        return answer
 
     def _passthrough_at(self, base: str, method: str, path: str, query: str = "",
                         body: Optional[Dict[str, Any]] = None):
+        """(status, content type, bytes), and for a redirect a fourth element, {"Location": ...}: the core's
+        redirect is handed back to the browser as it was answered (see _HandBack)."""
         url = f"{base}{path}" + (f"?{query}" if query else "")
         data = None
         headers = {}
@@ -183,6 +204,7 @@ class HttpTransport:
             data = json.dumps(body or {}).encode("utf-8")
             headers["content-type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=self._headers(headers), method=method)
+        req.hand_back_redirects = True
         for attempt in range(self.retries + 1):
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
@@ -191,6 +213,9 @@ class HttpTransport:
                 if e.code == 429 and attempt < self.retries:
                     time.sleep(min(float(e.headers.get("Retry-After") or 0) or (2 ** attempt), 30.0))
                     continue
+                where = (e.headers or {}).get("Location") if 300 <= e.code < 400 else None
+                if where:
+                    return e.code, e.headers.get("content-type", ""), (e.read() or b""), {"Location": where}
                 return e.code, e.headers.get("content-type", ""), (e.read() or b"")  # forward the core's status
             except (urllib.error.URLError, TimeoutError, OSError) as e:
                 if attempt < self.retries:
