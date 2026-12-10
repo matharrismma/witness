@@ -23,8 +23,8 @@ from typing import Any, Dict, List, Optional
 from .table import Table, parse_ref
 
 try:  # the engine's result types; a plain fallback keeps this importable without the engine
-    from concordance.verifiers.base import VerifierResult, confirm, dispatch, error, mismatch, na
-except Exception:  # noqa: BLE001
+    from concordance_core.verifiers.base import VerifierResult, confirm, dispatch, error, mismatch, na
+except ImportError:
     VerifierResult = dict  # type: ignore
 
     def confirm(name, detail="", data=None): return {"name": name, "status": "CONFIRMED", "detail": detail, "data": data or {}}
