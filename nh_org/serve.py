@@ -1,7 +1,7 @@
 """The witness web server — serves narrowhighway.org by composing the core.
 
-A small stdlib HTTP server (no framework). It renders the Console as a STILL page and exposes the
-read surfaces as JSON. Every answer is the core's — found, verified, cited — never generated here.
+A small stdlib HTTP server (no framework). It renders the Console as a STILL page and carries every
+other address to the engine. Every answer is the core's — found, verified, cited — never generated here.
 The routing is a pure function, `handle(...)`, so it is tested without sockets; `main()` binds it to
 an HTTPServer for deployment. The .org face opens the Gate by default (the Word is woven in).
 
@@ -9,7 +9,6 @@ an HTTPServer for deployment. The .org face opens the Gate by default (the Word 
                               when NH_ORG_DESK_HOME=0 or the engine does not hand the desk back
   GET  /book?q=<ask>          the answer as a still E-Ink page (server-rendered)
   GET  /health                {ok, surface, commit, doors}
-  GET  /mesh | /teachings | /decks     a read surface, as JSON
   *    /mcp, /mcp/...         the agents' door: carried to the engine whole (method, body, MCP headers)
   *    everything else        the engine's answer as it gave it: every page, /console, /groups, /search, ...
 """
