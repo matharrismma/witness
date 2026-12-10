@@ -55,7 +55,7 @@ What it does, in order:
      the hash;
    - `GET /s/75cf60e5…` (a V3 seal) answers 200;
    - `POST /verify?seal=0` with the claim `1234+4321=5555` answers 200, HOLDS, and is not sealed;
-   - `POST /console` with "how many ounces in a pound" answers 200 and says 16 ounces;
+   - `POST /console` with "how many ounces in a pound" answers 200 and says 16 ounces, with the `caption` the pages show;
    - `GET /find_verifier?q=speed+of+light` answers 200.
 5. On any failure after the fast-forward, resets hard to the recorded commit, restarts, waits for `/health` to
    name that commit, and exits 1. Exit 3 means the rollback itself failed and a human is needed.
@@ -76,7 +76,7 @@ the lock is a killed ship's. Confirm that, read public `/health` and the checkou
 hand (`rm -r` it) and run again.
 
 Exit 0 means shipped and verified. Its only POSTs are `/verify?seal=0` (a read: V3 seals a `POST /verify` by
-default, and `?seal=0` keeps it a read) and `/console`, which reaches the keeping's `POST /ask`: that writes a
+default, and `?seal=0` keeps it a read) and `/console`, which the keeping's engine answers: that writes a
 conversation record each run and re-mints the existing unit seal `fbb2ce1b…` without a new ledger entry.
 `tests/test_ship.py` runs it against a throwaway origin and clone and proves each branch. Never run it from
 inside the checkout, and never edit files on the box: a tracked change there makes the next ship refuse.
