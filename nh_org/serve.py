@@ -9,9 +9,9 @@ an HTTPServer for deployment. The .org face opens the Gate by default (the Word 
                               when NH_ORG_DESK_HOME=0 or the engine does not hand the desk back
   GET  /book?q=<ask>          the answer as a still E-Ink page (server-rendered)
   GET  /health                {ok, surface, commit, doors}
-  POST /console  {text}       the Console payload as JSON (for agents)
-  GET  /mesh | /groups | /teachings | /decks     a read surface, as JSON
+  GET  /mesh | /teachings | /decks     a read surface, as JSON
   *    /mcp, /mcp/...         the agents' door: carried to the engine whole (method, body, MCP headers)
+  *    everything else        the engine's answer as it gave it: every page, /console, /groups, /search, ...
 """
 from __future__ import annotations
 
@@ -155,19 +155,15 @@ def handle(method: str, path: str, query: str = "", body: Optional[Dict[str, Any
                 return _page(200, _LANDING)
             out = dispatch(ask, client=client, gate_open=gate_open)
             return _page(200, book.render(out, title="The Console"))
-        if method == "POST" and path == "/console":
-            text = str((body or {}).get("text") or "").strip()
-            if not text:
-                return _json(400, {"error": "text required"})
-            return _json(200, dispatch(text, client=client, gate_open=gate_open))
         if method == "GET" and path == "/mesh":
             return _json(200, community.overview(client=client))
-        if method == "GET" and path == "/groups":
-            return _json(200, community.groups(client=client))
         if method == "GET" and path == "/teachings":
             return _json(200, study.teachings(client=client))
         if method == "GET" and path == "/decks":
             return _json(200, study.decks(client=client))
+        # POST /console is the engine's too (2026-12-10). From 2026-10-21 the app answered it with a payload of its own,
+        # from the ask alone, and the pages that post there (Coach, the parable, the Console) read none of its fields: a
+        # cry for help on .org's Coach showed the one word CRISIS and no number to call. /groups lost its ?q= the same way.
         # THE .ORG FRONT: the app owns the enriched surfaces above; everything else is the core's —
         # the full witness site and its endpoints (/bible, /passage, /search, …) — passed through
         # verbatim so .org stays whole. Not a composed door; a transparent proxy to the one engine.

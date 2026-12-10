@@ -30,13 +30,14 @@
 #   4. checks, against APP: /health names the new HEAD; GET /s/045bc6ff... (a seal only the keeping's engine
 #      holds, reached through the fallback) answers 200 and names the hash; GET /s/75cf60e5... (a V3 seal) answers
 #      200; POST /verify?seal=0 with the claim 1234+4321=5555 answers 200, HOLDS, and is not sealed;
-#      POST /console with "how many ounces in a pound" answers 200 and says 16 ounces;
+#      POST /console with "how many ounces in a pound" answers 200 and says 16 ounces, with the "caption" the
+#      pages show;
 #      GET /find_verifier?q=speed+of+light answers 200;
 #   5. on any failure after the fast-forward, resets hard to the recorded commit, restarts, waits for /health and
 #      exits nonzero.
 #
 # Its only POSTs are /verify?seal=0 (a read: V3 seals a POST /verify by default, ?seal=0 keeps it a read) and
-# /console (which reaches the keeping's POST /ask: a conversation record each run, and a re-mint of the existing
+# /console (which the keeping's engine answers: a conversation record each run, and a re-mint of the existing
 # unit seal fbb2ce1b without a new ledger entry).
 #
 # A dropped session cannot stop it halfway: it ignores HUP and PIPE, and no message it fails to write stops it.
@@ -204,8 +205,8 @@ main() {
     http POST "/verify?seal=0" "$VERIFY_BODY"
     [ "$STATUS" = 200 ] && holds_unsealed || rollback "POST /verify?seal=0 answered $STATUS, not HOLDS unsealed"
     http POST /console "$CONSOLE_BODY"
-    [ "$STATUS" = 200 ] && grep -qF '16 ounces' "$BODY_FILE" \
-        || rollback "POST /console answered $STATUS without 16 ounces"
+    [ "$STATUS" = 200 ] && grep -qF '16 ounces' "$BODY_FILE" && grep -qF '"caption"' "$BODY_FILE" \
+        || rollback "POST /console answered $STATUS without 16 ounces in the caption the pages show"
     http GET "/find_verifier?q=speed+of+light"
     [ "$STATUS" = 200 ] || rollback "GET /find_verifier answered $STATUS"
 

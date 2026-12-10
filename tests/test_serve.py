@@ -475,11 +475,6 @@ def test_handle_threads_the_forwarded_address_into_the_client(monkeypatch):
     assert status == 200 and built["forwarded_for"] == "198.51.100.7"
 
 
-def test_console_requires_text():
-    status, _c, data = serve.handle("POST", "/console", body={})
-    assert status == 400
-
-
 @pytest.mark.skipif(not os.path.exists(CONSOLE_FIX), reason="run tools/record_console.py first")
 def test_book_renders_a_recorded_answer_as_a_page():
     client = CoreClient(RecordedTransport(json.load(open(CONSOLE_FIX, encoding="utf-8"))))
@@ -491,11 +486,30 @@ def test_book_renders_a_recorded_answer_as_a_page():
     assert "Next." in h  # the gate-open answer carries a shepherd's next step, rendered on the page
 
 
-@pytest.mark.skipif(not os.path.exists(CONSOLE_FIX), reason="run tools/record_console.py first")
-def test_console_returns_json_payload():
-    client = CoreClient(RecordedTransport(json.load(open(CONSOLE_FIX, encoding="utf-8"))))
-    status, ctype, data = serve.handle("POST", "/console", body={"text": "how many ounces in a pound"},
-                                       client=client, gate_open=False)
-    assert status == 200 and "json" in ctype
-    out = json.loads(data)
-    assert out["answer"] and out["generated"] is False
+CRISIS = {"kind": "crisis", "headline": "You're not alone.", "caption": "You matter. Please reach a real person right now.",
+          "spoken": "You matter. Please reach a real person right now.", "thread_id": "a" * 32,
+          "resources": [{"label": "Call or text 988 — US Suicide & Crisis Lifeline, 24/7", "ref": "tel:988"}]}
+
+
+@pytest.mark.parametrize("method, path, query, body, answer", [
+    ("POST", "/console", "", {"text": "I want to end my life", "thread_id": "a" * 32}, (200, CRISIS)),
+    ("POST", "/console", "", {"text": "three quarters", "answering": {"unit": "u1", "subject": "math"}}, (200, {"kind": "ok"})),
+    ("POST", "/console", "", {"intake": {"title": "A page", "location": "/sd/well.jpg"}}, (200, {"kind": "intake"})),
+    ("POST", "/console", "", {}, (400, {"error": "text or intake required"})),
+    ("GET", "/groups", "q=ruth", None, (200, {"groups": [], "total": 0}))])
+def test_the_engine_answers_for_the_pages_that_ask_it(method, path, query, body, answer):
+    """coach.html, parable.html and console.html read the engine's fields (caption, spoken, resources, parable) and send
+    it more than the words (the conversation, the question being answered, a page brought in); fellowship.html searches."""
+    asked = []
+
+    class Core:
+        def passthrough(self, *sent):
+            asked.append(sent)
+            return answer[0], "application/json", json.dumps(answer[1]).encode()
+
+        def __getattr__(self, name):
+            raise AssertionError(f"the app answered {path} itself, through {name}")
+
+    status, _, data = serve.handle(method, path, query, body, client=Core())
+    assert asked == [(method, path, query, body)]
+    assert (status, json.loads(data)) == answer

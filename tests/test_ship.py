@@ -27,7 +27,7 @@ WELL = {"GET " + APP + "/health": [200, '{"ok": true, "surface": "witness", "com
         "GET " + APP + "/s/" + FALLBACK: [200, "<p>The receipt " + FALLBACK + "</p>"],
         "GET " + APP + "/s/" + V3: [200, '{"content_hash": "' + V3 + '"}'],
         "POST " + APP + "/verify?seal=0": [200, '{"verdict": "HOLDS", "seal": null}'],
-        "POST " + APP + "/console": [200, '{"answer": "1 pound = 16 ounces"}'],
+        "POST " + APP + "/console": [200, '{"caption": "1 pound = 16 ounces"}'],
         "GET " + APP + "/find_verifier?q=speed+of+light": [200, '{"verifiers": []}']}
 
 # The stand-in HTTP client: parses the curl arguments ship.sh uses, logs [method, url, body], writes the body to -o
@@ -344,7 +344,9 @@ def test_a_failed_check_rolls_back_to_the_recorded_commit_and_restarts(world):
         "verify was sealed": ("POST " + APP + "/verify?seal=0", [200, sealed], DOORS[:4] + [health]),
         "verify does not hold": ("POST " + APP + "/verify?seal=0", [200, '{"verdict": "BROKEN", "seal": null}'],
                                  DOORS[:4] + [health]),
-        "the console lost its ounces": ("POST " + APP + "/console", [200, '{"answer": "a pound"}'],
+        "the console answers in a shape no page reads": ("POST " + APP + "/console", [200, '{"answer": "16 ounces"}'],
+                                                         DOORS[:5] + [health]),
+        "the console lost its ounces": ("POST " + APP + "/console", [200, '{"caption": "a pound"}'],
                                         DOORS[:5] + [health]),
         "find_verifier is gone": ("GET " + APP + "/find_verifier?q=speed+of+light", [404, "not found"],
                                   DOORS + [health]),
