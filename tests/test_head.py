@@ -25,8 +25,15 @@ class _Core(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.headers.get("if-none-match") == 'W/"1"' and "page" in self.path:
+            self.send_response(304)
+            self.send_header("ETag", 'W/"1"')
+            self.end_headers()
+            return
         status = 404 if "gone" in self.path else 200
         self.send_response(status)
+        self.send_header("ETag", 'W/"1"')
+        self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -80,6 +87,24 @@ def test_head_never_runs_an_engine_route(org):
 def test_the_core_hears_what_the_reader_takes(org):
     org("GET", "/gone", Accept="text/html,*/*;q=0.8")
     assert SEEN[-1] == ("GET", "/gone", "text/html,*/*;q=0.8")
+
+
+def test_a_page_the_reader_has_is_not_sent_again(org):
+    got = org("GET", "/page.html")
+    assert got[0] == 200 and got[1]["etag"] == 'W/"1"' and got[1]["cache-control"] == "no-cache"
+    again = org("GET", "/page.html", **{"If-None-Match": 'W/"1"'})
+    assert again[0] == 304 and again[2] == b"" and again[1]["etag"] == 'W/"1"'
+    assert org("GET", "/page.html")[2] == b"<page>"           # the same connection goes on
+
+
+@pytest.mark.parametrize("length, status", [("-1", 400), ("abc", 400), ("99999999", 413)])
+def test_a_body_that_cannot_be_read_is_refused_at_once(org, length, status):
+    got = org("POST", "/console", **{"Content-Length": length})
+    assert got[0] == status and got[1]["connection"] == "close"
+
+
+def test_a_chunked_body_is_refused_rather_than_read_as_empty(org):
+    assert org("POST", "/console", **{"Transfer-Encoding": "chunked"})[0] == 411
 
 
 def test_the_server_names_no_language_version(org):

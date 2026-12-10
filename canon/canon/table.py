@@ -206,7 +206,7 @@ class Table:
     @classmethod
     def load(cls, data_dir: Path) -> "Table":
         d = Path(data_dir)
-        rows = [json.loads(l) for l in open(d / "web.jsonl", encoding="utf-8") if l.strip()]
+        rows = [json.loads(line) for line in open(d / "web.jsonl", encoding="utf-8") if line.strip()]
         xr = []
         p = d / "xrefs.tsv"
         if p.exists():

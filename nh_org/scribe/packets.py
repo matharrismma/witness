@@ -27,8 +27,10 @@ abated = [full[i] * ab[i] for i in range(10)]
 
 
 def packets_for(cid, value, formula):
-    num = lambda sid, expr, tol=1e-3: {"id": sid, "domain": "mathematics", "spec": {"mode": "numeric",
-          "params": {"numeric_expr": expr, "claimed_value": float(value), "rel_tol": tol}}}
+    def num(sid, expr, tol=1e-3):
+        return {"id": sid, "domain": "mathematics", "spec": {
+            "mode": "numeric", "params": {"numeric_expr": expr, "claimed_value": float(value), "rel_tol": tol}}}
+
     E = {"par": f"{PAR}", "monthly_io": f"{PAR}*{R}", "monthly_pi": PI,
          "total_interest": f"24*{PAR}*{R}+216*{PI}-{PAR}",
          "equip_val_y3": f"{ev[2]}", "full_tax_y1": f"(18000000+{ev[0]})*0.40*27.9/1000",

@@ -20,7 +20,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .table import Table, normalise, parse_ref
+from .table import Table, parse_ref
 
 try:  # the engine's result types; a plain fallback keeps this importable without the engine
     from concordance.verifiers.base import VerifierResult, confirm, dispatch, error, mismatch, na

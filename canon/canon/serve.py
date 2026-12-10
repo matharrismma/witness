@@ -1,9 +1,10 @@
 """serve — the four canon tools over HTTP, for a model (or a person) to call. Stdlib only.
 
-    POST /tool/{read_passage|find_text|cross_refs|word_study}   JSON args in → JSON out (synth.run_tool)
-    POST /verify   {"quote": ..., "ref": ...}  → the scripture verifier's results (no engine needed)
-    GET  /manifest  the canon's root commitment
+POST /tool/{read_passage|find_text|cross_refs|word_study}   JSON args in → JSON out (synth.run_tool)
+POST /verify   {"quote": ..., "ref": ...}  → the scripture verifier's results (no engine needed)
+GET  /manifest  the canon's root commitment
 """
+
 from __future__ import annotations
 
 import json
@@ -20,7 +21,11 @@ def serve(t: Table, host: str = "127.0.0.1", port: int = 8040) -> None:
     class H(BaseHTTPRequestHandler):
         def _json(self, code, obj):
             b = json.dumps(obj, ensure_ascii=False).encode()
-            self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
 
         def do_GET(self):
             if self.path == "/manifest":
@@ -37,10 +42,21 @@ def serve(t: Table, host: str = "127.0.0.1", port: int = 8040) -> None:
                 return self._json(200, run_tool(t, self.path[6:], body))
             if self.path == "/verify":
                 from . import verifier
+
                 verifier._TABLE = t
                 res = verifier.run({"SCRIPTURE_VERIFY": body})
-                return self._json(200, [{"name": getattr(r, "name", None) or r.get("name"), "status": getattr(r, "status", None) or r.get("status"),
-                                         "detail": getattr(r, "detail", None) or r.get("detail"), "data": getattr(r, "data", None) or r.get("data")} for r in res])
+                return self._json(
+                    200,
+                    [
+                        {
+                            "name": getattr(r, "name", None) or r.get("name"),
+                            "status": getattr(r, "status", None) or r.get("status"),
+                            "detail": getattr(r, "detail", None) or r.get("detail"),
+                            "data": getattr(r, "data", None) or r.get("data"),
+                        }
+                        for r in res
+                    ],
+                )
             return self._json(404, {"error": "not found"})
 
         def log_message(self, *a):  # quiet

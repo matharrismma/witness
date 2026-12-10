@@ -14,6 +14,7 @@ Transport is a seam so tests can replay recorded core responses offline; the def
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -40,7 +41,11 @@ def request_key(path: str, body: Dict[str, Any], query: str = "") -> str:
 
 
 class CoreUnavailable(RuntimeError):
-    """The core could not be reached. The .org app must degrade honestly, never fabricate a verdict."""
+    """The core could not be reached, or refused (`status`). The .org app must degrade honestly, never fabricate a verdict."""
+
+    def __init__(self, message: str, status: Optional[int] = None):
+        super().__init__(message)
+        self.status = status
 
 
 class _HandBack(urllib.request.HTTPRedirectHandler):
@@ -86,13 +91,13 @@ class HttpTransport:
 
     def __init__(self, base_url: Optional[str] = None, timeout: float = 30.0, retries: int = 5,
                  verify_url: Optional[str] = None, forwarded_for: Optional[str] = None,
-                 accept: Optional[str] = None):
+                 reader: Optional[Dict[str, str]] = None):
         self.base = (base_url or os.environ.get("NH_CORE_URL") or DEFAULT_CORE).rstrip("/")
         self.verify_base = (verify_url or os.environ.get("NH_VERIFY_URL") or self.base).rstrip("/")
         self.timeout = timeout
         self.retries = retries
         self.forwarded_for = (forwarded_for or "").strip() or None
-        self.accept = (accept or "").strip() or None          # what the reader's browser asked for; passthrough only
+        self.reader = {k: v for k, v in (reader or {}).items() if v}       # READER_HEADERS the browser sent; passthrough only
 
     def _base_for(self, path: str) -> str:
         if path.rstrip("/") in self.VERIFY_DOORS or path.startswith(self.VERIFY_DIRS):
@@ -123,62 +128,66 @@ class HttpTransport:
             h["X-Forwarded-For"] = self.forwarded_for
         return h
 
-    def post(self, path: str, body: Dict[str, Any], query: str = "") -> Dict[str, Any]:
-        url = f"{self._base_for(path)}{path}" + (f"?{query}" if query else "")
-        data = json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(
-            url, data=data, headers=self._headers({"content-type": "application/json"}), method="POST")
-        last = None
+    def _request(self, base: str, method: str, path: str, query: str = "", headers: Optional[Dict[str, str]] = None,
+                 data: Optional[bytes] = None) -> urllib.request.Request:
+        url = f"{base}{path}" + (f"?{query}" if query else "")
+        return urllib.request.Request(url, data=data, headers=self._headers(headers), method=method)
+
+    def _ask(self, req: urllib.request.Request, again=(), once: bool = False):
+        """The core's answer to one request, (status, headers, bytes), whatever the status. It is asked again only where
+        asking twice cannot do a thing twice: the status says it was not done (`again`), nothing was listening (a
+        restart), or a GET lost its connection. A request that ran out of time is not: the reader has waited enough.
+        `once`: never."""
         for attempt in range(self.retries + 1):
+            last = once or attempt == self.retries
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
-            except urllib.error.HTTPError as e:
-                last = e
-                # The core rate-limits /verify. Back off and retry rather than fabricate a verdict.
-                if e.code in (429, 503) and attempt < self.retries:
-                    wait = float(e.headers.get("Retry-After") or 0) or (2 ** attempt)
-                    time.sleep(min(wait, 30.0))
-                    continue
-                raise CoreUnavailable(f"{url}: {e}") from e
-            except (urllib.error.URLError, TimeoutError, OSError) as e:
-                last = e
-                if attempt < self.retries:
-                    time.sleep(2 ** attempt)
-                    continue
-                raise CoreUnavailable(f"{url}: {e}") from e
-        raise CoreUnavailable(f"{url}: {last}")
+                    return resp.status, resp.headers, resp.read()
+            except urllib.error.HTTPError as e:            # the core's own status, a 304 or a 404 included
+                if last or e.code not in again:
+                    return e.code, e.headers, e.read() or b""
+                stated = e.headers.get("Retry-After") or ""
+                wait = int(stated) if stated.isascii() and stated.isdigit() else 2 ** attempt
+            except (OSError, http.client.HTTPException) as e:      # URLError and a timeout are OSErrors
+                why = getattr(e, "reason", e)
+                untouched = isinstance(why, ConnectionRefusedError)
+                lost = req.get_method() in ("GET", "HEAD") and not isinstance(why, TimeoutError)
+                if last or not (untouched or lost):
+                    raise CoreUnavailable(f"{req.full_url}: {e}") from e
+                wait = 2 ** attempt
+            time.sleep(min(wait, 30))
+        raise CoreUnavailable(req.full_url)
+
+    def _json(self, req: urllib.request.Request) -> Dict[str, Any]:
+        """An answer this app composes with. The core limits its rate; it is asked again after the wait it names."""
+        status, _, data = self._ask(req, again=(429, 503))
+        if status >= 400:
+            raise CoreUnavailable(f"{req.full_url}: HTTP {status}", status)
+        try:
+            return json.loads(data)
+        except ValueError as e:
+            raise CoreUnavailable(f"{req.full_url}: the answer is not JSON", status) from e
+
+    def post(self, path: str, body: Dict[str, Any], query: str = "") -> Dict[str, Any]:
+        return self._json(self._request(self._base_for(path), "POST", path, query, {"content-type": "application/json"},
+                                        json.dumps(body).encode("utf-8")))
 
     def get(self, path: str, query: str = "") -> Dict[str, Any]:
         """GET a read-only core door (the record: /seal, /seals, …). Same backoff as post. A seal V3
         answers 404 for (/seal?hash=<64 lowercase hex>) is asked of the keeping's engine, and its answer
         stands: its record, or its own error (see _asks_the_keeping)."""
         try:
-            return self._get_at(self._base_for(path), path, query)
+            return self._json(self._request(self._base_for(path), "GET", path, query))
         except CoreUnavailable as e:
-            v3_404 = isinstance(e.__cause__, urllib.error.HTTPError) and e.__cause__.code == 404
-            if not (v3_404 and self._asks_the_keeping("GET", path, query)):
+            if e.status != 404 or not self._asks_the_keeping("GET", path, query):
                 raise
-        return self._get_at(self.base, path, query)
+        return self._json(self._request(self.base, "GET", path, query))
 
-    def _get_at(self, base: str, path: str, query: str = "") -> Dict[str, Any]:
-        url = f"{base}{path}" + (f"?{query}" if query else "")
-        req = urllib.request.Request(url, headers=self._headers(), method="GET")
-        for attempt in range(self.retries + 1):
-            try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
-            except urllib.error.HTTPError as e:
-                if e.code in (429, 503) and attempt < self.retries:
-                    time.sleep(min(float(e.headers.get("Retry-After") or 0) or (2 ** attempt), 30.0))
-                    continue
-                raise CoreUnavailable(f"{url}: {e}") from e
-            except (urllib.error.URLError, TimeoutError, OSError) as e:
-                if attempt < self.retries:
-                    time.sleep(2 ** attempt)
-                    continue
-                raise CoreUnavailable(f"{url}: {e}") from e
-        raise CoreUnavailable(url)
+    # What crosses with a page. To the core: what the reader takes (a missing page comes as a page only to one who takes
+    # a page) and the copy they hold. Back: whether that copy is still the page, how long it may be kept, what scripts it
+    # may run, and, for a refusal, the way through.
+    READER_HEADERS = ("Accept", "If-None-Match")
+    PAGE_HEADERS = ("Location", "ETag", "Cache-Control", "Allow", "Retry-After", "Content-Security-Policy")
 
     def passthrough(self, method: str, path: str, query: str = "",
                     body: Optional[Dict[str, Any]] = None):
@@ -197,36 +206,16 @@ class HttpTransport:
 
     def _passthrough_at(self, base: str, method: str, path: str, query: str = "",
                         body: Optional[Dict[str, Any]] = None):
-        """(status, content type, bytes), and for a redirect a fourth element, {"Location": ...}: the core's
-        redirect is handed back to the browser as it was answered (see _HandBack)."""
-        url = f"{base}{path}" + (f"?{query}" if query else "")
-        data = None
-        headers = {}
+        """(status, content type, bytes), and a fourth element when the core sent any of PAGE_HEADERS: its redirect
+        (see _HandBack), its 304 and its caching reach the browser as they were answered."""
+        headers, data = dict(self.reader), None
         if method == "POST":
-            data = json.dumps(body or {}).encode("utf-8")
-            headers["content-type"] = "application/json"
-        elif self.accept:
-            headers["accept"] = self.accept     # the core answers a missing page as a page only to a reader who takes one
-        req = urllib.request.Request(url, data=data, headers=self._headers(headers), method=method)
+            headers, data = {"content-type": "application/json"}, json.dumps({} if body is None else body).encode("utf-8")
+        req = self._request(base, method, path, query, headers, data)
         req.hand_back_redirects = True
-        for attempt in range(self.retries + 1):
-            try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    return resp.status, resp.headers.get("content-type", ""), resp.read()
-            except urllib.error.HTTPError as e:
-                if e.code == 429 and attempt < self.retries:
-                    time.sleep(min(float(e.headers.get("Retry-After") or 0) or (2 ** attempt), 30.0))
-                    continue
-                where = (e.headers or {}).get("Location") if 300 <= e.code < 400 else None
-                if where:
-                    return e.code, e.headers.get("content-type", ""), (e.read() or b""), {"Location": where}
-                return e.code, e.headers.get("content-type", ""), (e.read() or b"")  # forward the core's status
-            except (urllib.error.URLError, TimeoutError, OSError) as e:
-                if attempt < self.retries:
-                    time.sleep(2 ** attempt)
-                    continue
-                raise CoreUnavailable(f"{url}: {e}") from e
-        raise CoreUnavailable(url)
+        status, h, content = self._ask(req)
+        kept = {k: h[k] for k in self.PAGE_HEADERS if h.get(k)}
+        return (status, h.get("content-type", ""), content, *([kept] if kept else []))
 
     # THE AGENTS' DOOR, CARRIED WHOLE (2026-12-08). /mcp on .org went through passthrough(), which sends only a
     # re-serialized JSON body and hands back only the content type, for GET and POST alone. So a browser's
@@ -249,46 +238,21 @@ class HttpTransport:
         (an MCP client retries itself). No answer at all raises CoreUnavailable."""
         given = {k.lower(): v for k, v in (headers or {}).items() if v}
         fwd = {k: given[k.lower()] for k in self.MCP_REQUEST_HEADERS if k.lower() in given}
-        url = f"{self.base}{path}" + (f"?{query}" if query else "")
-        req = urllib.request.Request(url, data=(raw if method in ("POST", "PUT", "PATCH") else None),
-                                     headers=self._headers(fwd), method=method)
-
-        def kept(h) -> Dict[str, str]:
-            return {k: h.get(k) for k in self.MCP_RESPONSE_HEADERS if h.get(k) is not None}
-
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return resp.status, kept(resp.headers), resp.read()
-        except urllib.error.HTTPError as e:
-            return e.code, kept(e.headers or {}), (e.read() or b"")
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise CoreUnavailable(f"{url}: {e}") from e
+        req = self._request(self.base, method, path, query, fwd, raw if method in ("POST", "PUT", "PATCH") else None)
+        status, h, data = self._ask(req, once=True)
+        return status, {k: h[k] for k in self.MCP_RESPONSE_HEADERS if h.get(k) is not None}, data
 
     def post_raw(self, path: str, body: Dict[str, Any], query: str = ""):
         """POST expecting a raw (possibly binary) response. Returns (status, bytes, content_type).
         Used by the voice door (/speak returns audio/mpeg, or 503 when the ceiling is unavailable —
         that 503 is the engine's documented FLOOR, returned here as status 503, not raised)."""
-        url = f"{self.base}{path}" + (f"?{query}" if query else "")
-        data = json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(
-            url, data=data, headers=self._headers({"content-type": "application/json"}), method="POST")
-        for attempt in range(self.retries + 1):
-            try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    return resp.status, resp.read(), resp.headers.get("content-type", "")
-            except urllib.error.HTTPError as e:
-                if e.code == 503:
-                    return 503, b"", e.headers.get("content-type", "")  # the floor, not a failure
-                if e.code == 429 and attempt < self.retries:
-                    time.sleep(min(float(e.headers.get("Retry-After") or 0) or (2 ** attempt), 30.0))
-                    continue
-                raise CoreUnavailable(f"{url}: {e}") from e
-            except (urllib.error.URLError, TimeoutError, OSError) as e:
-                if attempt < self.retries:
-                    time.sleep(2 ** attempt)
-                    continue
-                raise CoreUnavailable(f"{url}: {e}") from e
-        raise CoreUnavailable(url)
+        status, h, data = self._ask(self._request(self.base, "POST", path, query, {"content-type": "application/json"},
+                                                  json.dumps(body).encode("utf-8")), again=(429,))
+        if status == 503:
+            return 503, b"", h.get("content-type", "")             # the floor, not a failure
+        if status >= 400:
+            raise CoreUnavailable(f"{self.base}{path}: HTTP {status}", status)
+        return status, data, h.get("content-type", "")
 
 
 class RecordedTransport:
@@ -343,10 +307,10 @@ class CoreClient:
     """The engine, as the .org app sees it: verify (read-only) and seal (opt-in, a write)."""
 
     def __init__(self, transport: Optional[Any] = None, forwarded_for: Optional[str] = None,
-                 accept: Optional[str] = None):
+                 reader: Optional[Dict[str, str]] = None):
         # `forwarded_for`: the client's address as this app received it (X-Forwarded-For from Caddy), so
         # the core meets the real client, not this app — see HttpTransport._headers.
-        self.t = transport or HttpTransport(forwarded_for=forwarded_for, accept=accept)
+        self.t = transport or HttpTransport(forwarded_for=forwarded_for, reader=reader)
 
     def verify(self, steps: List[Dict[str, Any]], *, seal: bool = False) -> Dict[str, Any]:
         """Run a structured derivation through the core. Returns {verdict, trail:[...], house:{...}}."""

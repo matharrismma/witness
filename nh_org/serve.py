@@ -20,9 +20,10 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-from . import community, study
 from .console import book, dispatch
-from .core_client import CORE_DOORS, CoreClient, CoreUnavailable
+from .core_client import CORE_DOORS, CoreClient, CoreUnavailable, HttpTransport
+
+MAX_BODY = 256 * 1024          # the core's own ceiling
 
 _COMMIT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")   # a sha-1 or sha-256 commit id
 
@@ -122,11 +123,11 @@ def home(client: CoreClient) -> Tuple[int, str, bytes]:
     off, and whenever the engine does not hand back the desk, so the home never answers with an error page."""
     if desk_home():
         try:
-            status, ctype, data = client.passthrough("GET", "/desk.html")[:3]
+            answer = client.passthrough("GET", "/desk.html")
         except CoreUnavailable:
-            status, ctype, data = 0, "", b""
-        if status == 200 and "text/html" in (ctype or ""):
-            return status, ctype, data
+            answer = (0, "", b"")
+        if answer[0] == 304 or (answer[0] == 200 and "text/html" in (answer[1] or "")):
+            return answer
     return _page(200, _LANDING)
 
 
@@ -137,12 +138,13 @@ def _query(query: str) -> Dict[str, str]:
 
 def handle(method: str, path: str, query: str = "", body: Optional[Dict[str, Any]] = None, *,
            client: Optional[CoreClient] = None, gate_open: bool = True,
-           forwarded_for: Optional[str] = None, accept: Optional[str] = None) -> Tuple[int, str, bytes]:
+           forwarded_for: Optional[str] = None, reader: Optional[Dict[str, str]] = None) -> Tuple[int, str, bytes]:
     """Route one request. Pure: returns (status, content_type, body_bytes). Never raises on a core
     outage — it answers with an honest 503, never a fabricated page. `forwarded_for` is the client's
     address as this app received it (X-Forwarded-For, verbatim from Caddy); the core meets the real
-    client through it, not this app — one rate-limit bucket per visitor, not one for all of .org."""
-    client = client or CoreClient(forwarded_for=forwarded_for, accept=accept)
+    client through it, not this app — one rate-limit bucket per visitor, not one for all of .org. `reader` holds
+    the browser's own headers a page depends on (HttpTransport.READER_HEADERS)."""
+    client = client or CoreClient(forwarded_for=forwarded_for, reader=reader)
     q = _query(query)
     if method == "HEAD":
         # GET's answer without the body (the handler drops it). The app's own pages that compute nothing answer here;
@@ -162,19 +164,14 @@ def handle(method: str, path: str, query: str = "", body: Optional[Dict[str, Any
                 return _page(200, _LANDING)
             out = dispatch(ask, client=client, gate_open=gate_open)
             return _page(200, book.render(out, title="The Console"))
-        if method == "GET" and path == "/mesh":
-            return _json(200, community.overview(client=client))
-        if method == "GET" and path == "/teachings":
-            return _json(200, study.teachings(client=client))
-        if method == "GET" and path == "/decks":
-            return _json(200, study.decks(client=client))
         # POST /console is the engine's too (2026-12-10). From 2026-10-21 the app answered it with a payload of its own,
         # from the ask alone, and the pages that post there (Coach, the parable, the Console) read none of its fields: a
-        # cry for help on .org's Coach showed the one word CRISIS and no number to call. /groups lost its ?q= the same way.
+        # cry for help on .org's Coach showed the one word CRISIS and no number to call. /groups lost its ?q= the same way,
+        # and /teachings its ?id=: the app asks for neither, nor for /mesh or /decks, which it only repeated.
         # THE .ORG FRONT: the app owns the enriched surfaces above; everything else is the core's —
         # the full witness site and its endpoints (/bible, /passage, /search, …) — passed through
         # verbatim so .org stays whole. Not a composed door; a transparent proxy to the one engine.
-        # A redirect comes back with a fourth element, its Location, which the handler sends on (2026-12-08).
+        # A fourth element is the core's headers the browser needs: a redirect's Location, a page's ETag.
         answer = client.passthrough(method, path, query, body)
         return (answer[0], answer[1] or "application/octet-stream", answer[2], *answer[3:])
     except CoreUnavailable as e:
@@ -203,24 +200,47 @@ def handle_mcp(method: str, path: str, query: str = "", headers: Optional[Dict[s
 
 def make_handler(gate: bool = True):
     """The HTTP handler main() binds: every path through handle(), except the agents' door, which goes whole
-    through handle_mcp() for each method MCP uses. Any other method, or OPTIONS and DELETE elsewhere, is 501
-    as before."""
+    through handle_mcp() for each method MCP uses. DELETE goes through for a conversation somebody wants
+    forgotten (/thread); any other method, and OPTIONS and DELETE elsewhere, is 501."""
     from http.server import BaseHTTPRequestHandler
     from urllib.parse import urlsplit
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version, sys_version = "NarrowHighway", ""        # not the language and its version
+        timeout = 60                                             # seconds an idle connection may hold its thread
+
+        def handle(self):
+            try:
+                super().handle()
+            except ConnectionError:       # a browser closing a connection it kept open: no request, and no fault to log
+                pass
+
+        def _refuse_the_body(self) -> bool:
+            """A body that cannot be read whole is refused unread, and the connection closed with it: what was not read
+            would be taken for the next request. A negative length used to wait on the socket until the caller left."""
+            stated = (self.headers.get("content-length") or "0").strip()
+            if self.headers.get("transfer-encoding"):
+                status, why = 411, "send a Content-Length; a chunked body is not read"
+            elif not (stated.isascii() and stated.isdigit()):
+                status, why = 400, "Content-Length is not a whole number"
+            elif len(stated) > 12 or int(stated) > MAX_BODY:
+                status, why = 413, f"the body is over {MAX_BODY} bytes"
+            else:
+                return False
+            self.close_connection = True
+            _, ctype, data = _json(status, {"error": why})
+            self._send(status, {"content-type": ctype, "connection": "close"}, data)
+            return True
 
         def _body(self) -> bytes:
-            n = int(self.headers.get("content-length") or 0)
-            return self.rfile.read(n) if n else b""
+            return self.rfile.read(int(self.headers.get("content-length") or 0))
 
         def _send(self, status: int, headers: Dict[str, str], data: bytes):
             self.send_response(status)
             for k, v in headers.items():
                 self.send_header(k, v)
-            if data or self.command != "HEAD":       # a HEAD the core answered has no bytes here to measure
+            if status != 304 and (data or self.command != "HEAD"):       # no bytes of those are here to measure
                 self.send_header("content-length", str(len(data)))
             self.send_header("x-content-type-options", "nosniff")
             self.end_headers()
@@ -228,25 +248,26 @@ def make_handler(gate: bool = True):
                 self.wfile.write(data)
 
         def _serve(self, method: str):
+            if self._refuse_the_body():
+                return
             u = urlsplit(self.path)
+            raw = self._body()                       # a GET's too: unread, it would be taken for the next request
             if is_mcp(u.path):
-                raw = self._body()
                 self._send(*handle_mcp(method, u.path, u.query, dict(self.headers.items()), raw,
                                        forwarded_for=self.headers.get("x-forwarded-for")))
                 return
-            if method not in ("GET", "HEAD", "POST"):
+            if method not in ("GET", "HEAD", "POST") and (method, u.path) != ("DELETE", "/thread"):
                 self.send_error(501, f"Unsupported method ({method!r})")
                 return
             body = None
             if method == "POST":
-                raw = self._body()
                 try:
                     body = json.loads(raw or b"{}")
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, RecursionError):
                     body = {}
             status, ctype, data, *more = handle(method, u.path, u.query, body, gate_open=gate,
                                                 forwarded_for=self.headers.get("x-forwarded-for"),
-                                                accept=self.headers.get("accept"))
+                                                reader={k: self.headers.get(k) for k in HttpTransport.READER_HEADERS})
             self._send(status, {"content-type": ctype, **(more[0] if more else {})}, data)
 
         def do_GET(self):

@@ -58,7 +58,7 @@ def render(payload: Dict[str, Any], *, title: str = "The Console") -> str:
 
     trail = payload.get("trail")
     if trail:
-        rows = [f'<div class="label">The trail</div>', '<ul class="trail">']
+        rows = ['<div class="label">The trail</div>', '<ul class="trail">']
         door = ((payload.get("next_step") or {}).get("door")) or "CHECK"
         rows.append(f'<li>{html.escape(str(door))}</li>')
         for step in trail:

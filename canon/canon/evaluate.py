@@ -18,9 +18,7 @@ from __future__ import annotations
 import json
 import math
 import random
-import re
-from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List
 
 from .synth import TOOLS, _LINE, run_tool
 from .table import Table, parse_ref
