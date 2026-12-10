@@ -25,9 +25,9 @@ import json
 import random
 import re
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, Optional, Tuple
 
-from .table import Table, normalise
+from .table import Table
 
 TOOLS = [
     {"type": "function", "function": {"name": "read_passage", "description": "Verbatim verse text from the canon (WEB).",

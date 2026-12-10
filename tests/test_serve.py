@@ -465,14 +465,15 @@ def test_handle_threads_the_forwarded_address_into_the_client(monkeypatch):
     built = {}
 
     class _Client:
-        def __init__(self, transport=None, forwarded_for=None, accept=None):
-            built.update(forwarded_for=forwarded_for, accept=accept)
+        def __init__(self, transport=None, forwarded_for=None, reader=None):
+            built.update(forwarded_for=forwarded_for, reader=reader)
 
         def passthrough(self, method, path, query="", body=None):
             return 200, "text/html", b"<core>"
     monkeypatch.setattr(serve, "CoreClient", _Client)
-    status, _c, data = serve.handle("GET", "/bible.html", forwarded_for="198.51.100.7", accept="text/html")
-    assert status == 200 and built == {"forwarded_for": "198.51.100.7", "accept": "text/html"}
+    status, _c, data = serve.handle("GET", "/bible.html", forwarded_for="198.51.100.7",
+                                    reader={"Accept": "text/html"})
+    assert status == 200 and built == {"forwarded_for": "198.51.100.7", "reader": {"Accept": "text/html"}}
 
 
 @pytest.mark.skipif(not os.path.exists(CONSOLE_FIX), reason="run tools/record_console.py first")

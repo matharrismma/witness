@@ -174,7 +174,7 @@ def test_only_the_agents_door_is_carried_whole(door):
 
 
 def test_a_call_that_may_have_run_is_never_sent_twice(monkeypatch):
-    """passthrough() retries a POST up to five times when the engine does not answer. A tool call can have run
+    """What the app asks for itself is asked again when it is safe to. A tool call can have run
     before its answer was lost, so the door sends it once and says the engine did not answer."""
     calls = []
 

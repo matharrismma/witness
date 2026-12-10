@@ -26,7 +26,7 @@ FALLBACKS = ["Qwen/Qwen2.5-1.5B-Instruct", "HuggingFaceTB/SmolLM2-1.7B-Instruct"
 
 
 def load_rows(path: Path) -> List[Dict[str, Any]]:
-    rows = [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()]
+    rows = [json.loads(line) for line in open(path, encoding="utf-8") if line.strip()]
     bad = [i for i, r in enumerate(rows) if "messages" not in r or not r.get("checked")]
     if bad:
         raise SystemExit(f"{len(bad)} rows lack the `checked` stamp from synth.check_example — refusing to train on unverified data")
