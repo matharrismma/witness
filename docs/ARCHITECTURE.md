@@ -88,11 +88,12 @@ the coach's overview and next unit, the playbook — composing `/teachings`, `/d
 
 All of it is served by the **web server** (`nh_org/serve.py`), which is the **complete `.org`
 front**: it owns the enriched surfaces (the home, which is the core's `/desk.html` since 2026-12-08 with the
-still landing ask box as its fallback, `/book?q=` as a still page, `/health`, the read
-surfaces) and **passes every other path through to the core verbatim**, `POST /console` among them
+still landing ask box as its fallback, `/book?q=` as a still page, `/health`) and **passes every other path through to the core verbatim**, `POST /console` among them
 (`core_client.passthrough`), so the full witness site — `/bible`, `/passage`, `/search`, every
 endpoint — stays whole. `narrowhighway.org` is served by this app as of 2026-10-21; see
-[DEPLOY.md](DEPLOY.md).
+[DEPLOY.md](DEPLOY.md). `/mesh`, `/teachings` and `/decks` have passed through too since 2026-12-10: the app's own
+answer dropped the query. So the record, community and study modules above are a library for a page to be built on;
+the server imports none of them.
 
 No core code was removed, and none needs to be: the core serves `.com` directly and backs every
 door the app calls and proxies. V3 is one engine (the core) with two fronts — `.com` served by the

@@ -29,7 +29,7 @@ primitive doors it composes.
 | 5w | Community **writes** | join (`/mesh/node`), post (`/mesh/post`), a door blessing (`/mesh/door`), link/tend/invite/redeem, group join/contribute — the member's own authorized (mostly signed) act | **seam** — docs/COMMUNITY.md |
 | 6 | **Study / coach** (read) | `nh_org/study.py` — the Words in Red (`/teachings`), the decks (`/decks`), the coach overview/next (`/coach/overview`, `/coach/next`), the playbook (`/playbook`) | **done** |
 | 6w | Study **writes** | mastery, create/export/import a study, save a trajectory, submit a playbook entry — the learner's own record | **seam** — docs/STUDY.md |
-| 7 | **Web server** | `nh_org/serve.py` — serves `.org`: the landing ask box, `/book?q=` (a still page), `/health`, and the read surfaces | **done** |
+| 7 | **Web server** | `nh_org/serve.py` — serves `.org`: the landing ask box, `/book?q=` (a still page), `/health`; every other address is the engine's | **done** |
 | 8 | **Deploy + flip** | `nh-org.service` on the box (:8010); `narrowhighway.org` flipped to it, verified live; core kept as rollback | **LIVE** (2026-10-21) |
 | 8c | Per-piece **core cleanup** | — | **not needed** — nothing is dead (see below) |
 
