@@ -85,12 +85,14 @@ class HttpTransport:
     SEAL_QUERY = re.compile(r"hash=[0-9a-f]{64}")
 
     def __init__(self, base_url: Optional[str] = None, timeout: float = 30.0, retries: int = 5,
-                 verify_url: Optional[str] = None, forwarded_for: Optional[str] = None):
+                 verify_url: Optional[str] = None, forwarded_for: Optional[str] = None,
+                 accept: Optional[str] = None):
         self.base = (base_url or os.environ.get("NH_CORE_URL") or DEFAULT_CORE).rstrip("/")
         self.verify_base = (verify_url or os.environ.get("NH_VERIFY_URL") or self.base).rstrip("/")
         self.timeout = timeout
         self.retries = retries
         self.forwarded_for = (forwarded_for or "").strip() or None
+        self.accept = (accept or "").strip() or None          # what the reader's browser asked for; passthrough only
 
     def _base_for(self, path: str) -> str:
         if path.rstrip("/") in self.VERIFY_DOORS or path.startswith(self.VERIFY_DIRS):
@@ -203,6 +205,8 @@ class HttpTransport:
         if method == "POST":
             data = json.dumps(body or {}).encode("utf-8")
             headers["content-type"] = "application/json"
+        elif self.accept:
+            headers["accept"] = self.accept     # the core answers a missing page as a page only to a reader who takes one
         req = urllib.request.Request(url, data=data, headers=self._headers(headers), method=method)
         req.hand_back_redirects = True
         for attempt in range(self.retries + 1):
@@ -338,10 +342,11 @@ class RecordingTransport:
 class CoreClient:
     """The engine, as the .org app sees it: verify (read-only) and seal (opt-in, a write)."""
 
-    def __init__(self, transport: Optional[Any] = None, forwarded_for: Optional[str] = None):
+    def __init__(self, transport: Optional[Any] = None, forwarded_for: Optional[str] = None,
+                 accept: Optional[str] = None):
         # `forwarded_for`: the client's address as this app received it (X-Forwarded-For from Caddy), so
         # the core meets the real client, not this app — see HttpTransport._headers.
-        self.t = transport or HttpTransport(forwarded_for=forwarded_for)
+        self.t = transport or HttpTransport(forwarded_for=forwarded_for, accept=accept)
 
     def verify(self, steps: List[Dict[str, Any]], *, seal: bool = False) -> Dict[str, Any]:
         """Run a structured derivation through the core. Returns {verdict, trail:[...], house:{...}}."""
