@@ -137,13 +137,20 @@ def _query(query: str) -> Dict[str, str]:
 
 def handle(method: str, path: str, query: str = "", body: Optional[Dict[str, Any]] = None, *,
            client: Optional[CoreClient] = None, gate_open: bool = True,
-           forwarded_for: Optional[str] = None) -> Tuple[int, str, bytes]:
+           forwarded_for: Optional[str] = None, accept: Optional[str] = None) -> Tuple[int, str, bytes]:
     """Route one request. Pure: returns (status, content_type, body_bytes). Never raises on a core
     outage — it answers with an honest 503, never a fabricated page. `forwarded_for` is the client's
     address as this app received it (X-Forwarded-For, verbatim from Caddy); the core meets the real
     client through it, not this app — one rate-limit bucket per visitor, not one for all of .org."""
-    client = client or CoreClient(forwarded_for=forwarded_for)
+    client = client or CoreClient(forwarded_for=forwarded_for, accept=accept)
     q = _query(query)
+    if method == "HEAD":
+        # GET's answer without the body (the handler drops it). The app's own pages that compute nothing answer here;
+        # every other path is the core's to answer: a page as its GET would, an engine route refused.
+        if path in ("/", "/index.html", "/health"):
+            method = "GET"
+        elif path == "/book":
+            return _page(200, _LANDING)
     try:
         if method == "GET" and path in ("/", "/index.html"):
             return home(client)
@@ -203,6 +210,7 @@ def make_handler(gate: bool = True):
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        server_version, sys_version = "NarrowHighway", ""        # not the language and its version
 
         def _body(self) -> bytes:
             n = int(self.headers.get("content-length") or 0)
@@ -212,7 +220,8 @@ def make_handler(gate: bool = True):
             self.send_response(status)
             for k, v in headers.items():
                 self.send_header(k, v)
-            self.send_header("content-length", str(len(data)))
+            if data or self.command != "HEAD":       # a HEAD the core answered has no bytes here to measure
+                self.send_header("content-length", str(len(data)))
             self.send_header("x-content-type-options", "nosniff")
             self.end_headers()
             if self.command != "HEAD":
@@ -225,7 +234,7 @@ def make_handler(gate: bool = True):
                 self._send(*handle_mcp(method, u.path, u.query, dict(self.headers.items()), raw,
                                        forwarded_for=self.headers.get("x-forwarded-for")))
                 return
-            if method not in ("GET", "POST"):
+            if method not in ("GET", "HEAD", "POST"):
                 self.send_error(501, f"Unsupported method ({method!r})")
                 return
             body = None
@@ -236,11 +245,15 @@ def make_handler(gate: bool = True):
                 except (ValueError, TypeError):
                     body = {}
             status, ctype, data, *more = handle(method, u.path, u.query, body, gate_open=gate,
-                                                forwarded_for=self.headers.get("x-forwarded-for"))
+                                                forwarded_for=self.headers.get("x-forwarded-for"),
+                                                accept=self.headers.get("accept"))
             self._send(status, {"content-type": ctype, **(more[0] if more else {})}, data)
 
         def do_GET(self):
             self._serve("GET")
+
+        def do_HEAD(self):
+            self._serve("HEAD")
 
         def do_POST(self):
             self._serve("POST")
