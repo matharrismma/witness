@@ -87,8 +87,9 @@ the coach's overview and next unit, the playbook — composing `/teachings`, `/d
 [STUDY.md](STUDY.md).
 
 All of it is served by the **web server** (`nh_org/serve.py`), which is the **complete `.org`
-front**: it owns the enriched surfaces (the home, which is the core's `/desk.html` since 2026-12-08 with the
-still landing ask box as its fallback, `/book?q=` as a still page, `/health`) and **passes every other path through to the core verbatim**, `POST /console` among them
+front**: it owns the enriched surfaces (the home, which is the core's `/sky.html` since 2026-12-18, opening on the
+levels tour under Psalm 19:1 (`NH_ORG_SKY_HOME=0` turns it off), then the core's `/desk.html` (since 2026-12-08), then the
+still landing ask box as the last fallback, `/book?q=` as a still page, `/health`) and **passes every other path through to the core verbatim**, `POST /console` among them
 (`core_client.passthrough`), so the full witness site — `/bible`, `/passage`, `/search`, every
 endpoint — stays whole. `narrowhighway.org` is served by this app as of 2026-10-21; see
 [DEPLOY.md](DEPLOY.md). `/mesh`, `/teachings` and `/decks` have passed through too since 2026-12-10: the app's own
