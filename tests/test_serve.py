@@ -167,6 +167,7 @@ def _is_still_page(status, ctype, data):
 def test_the_desk_is_the_org_home(monkeypatch):
     """The owner, 2026-12-08: "make it the home". / and /index.html are the core's own /desk.html, as on .com."""
     monkeypatch.delenv("NH_ORG_DESK_HOME", raising=False)
+    monkeypatch.setenv("NH_ORG_SKY_HOME", "0")
     for path in ("/", "/index.html"):
         core = _HomeCore(DESK)
         assert serve.handle("GET", path, client=CoreClient(core)) == DESK
@@ -177,6 +178,7 @@ def test_the_still_page_stands_when_the_desk_is_off_or_not_handed_back(monkeypat
     """The still landing page is the fallback: when NH_ORG_DESK_HOME is off (nothing is asked of the core), and when
     the core does not hand back the desk, so the home never answers with an error page."""
     from nh_org.core_client import CoreUnavailable
+    monkeypatch.setenv("NH_ORG_SKY_HOME", "0")
     for off in ("0", "false", "off", "no", " OFF "):
         monkeypatch.setenv("NH_ORG_DESK_HOME", off)
         core = _HomeCore(DESK)
@@ -188,6 +190,57 @@ def test_the_still_page_stands_when_the_desk_is_off_or_not_handed_back(monkeypat
         assert _is_still_page(*serve.handle("GET", "/", client=CoreClient(_HomeCore(answer)))), answer
     # /book with nothing asked is the still page, as before
     assert _is_still_page(*serve.handle("GET", "/book", client=CoreClient(_HomeCore(DESK))))
+
+
+SKY = (200, "text/html; charset=utf-8", b"<!doctype html><title>The Sky</title><script>function welcome(){}</script>")
+
+
+class _PathCore:
+    """A core that answers each path from a table (anything else: 404), recording every path it is asked for."""
+
+    def __init__(self, pages):
+        self.pages, self.asked = pages, []
+
+    def passthrough(self, method, path, query="", body=None):
+        self.asked.append((method, path))
+        page = self.pages.get(path)
+        if isinstance(page, Exception):
+            raise page
+        return page or (404, "application/json", b'{"error":"not found"}')
+
+
+def test_the_sky_is_the_org_home(monkeypatch):
+    """The owner, 2026-12-18: "Yes, .org opens on the Sky". / and /index.html are the core's own /sky.html, which
+    opens on the levels tour when read at "/"; the desk is not asked for."""
+    monkeypatch.delenv("NH_ORG_SKY_HOME", raising=False)
+    monkeypatch.delenv("NH_ORG_DESK_HOME", raising=False)
+    for path in ("/", "/index.html"):
+        core = _PathCore({"/sky.html": SKY, "/desk.html": DESK})
+        assert serve.handle("GET", path, client=CoreClient(core)) == SKY
+        assert core.asked == [("GET", "/sky.html")]
+    # the sky's own data paths still pass through to the core untouched
+    core = _PathCore({"/music": (200, "application/json", b"{}")})
+    assert serve.handle("GET", "/music", "scope=tour", client=CoreClient(core))[0] == 200
+    assert core.asked == [("GET", "/music")]
+
+
+def test_the_desk_stands_when_the_sky_is_off_or_not_handed_back(monkeypatch):
+    """NH_ORG_SKY_HOME=0 puts the desk back at / without asking for the sky; a sky the core does not hand back (down,
+    missing, not a page) falls to the desk, and with the desk off too, to the still page: never an error page."""
+    from nh_org.core_client import CoreUnavailable
+    monkeypatch.delenv("NH_ORG_DESK_HOME", raising=False)
+    for off in ("0", "false", "off", "no", " OFF "):
+        monkeypatch.setenv("NH_ORG_SKY_HOME", off)
+        core = _PathCore({"/sky.html": SKY, "/desk.html": DESK})
+        assert serve.handle("GET", "/", client=CoreClient(core)) == DESK
+        assert core.asked == [("GET", "/desk.html")]
+    monkeypatch.setenv("NH_ORG_SKY_HOME", "1")
+    for bad in (CoreUnavailable("down"), None, (503, "text/html", b"busy"), (200, "application/json", b"{}")):
+        core = _PathCore({"/sky.html": bad, "/desk.html": DESK})
+        assert serve.handle("GET", "/", client=CoreClient(core)) == DESK, bad
+        assert core.asked == [("GET", "/sky.html"), ("GET", "/desk.html")]
+    monkeypatch.setenv("NH_ORG_DESK_HOME", "0")
+    assert _is_still_page(*serve.handle("GET", "/", client=CoreClient(_PathCore({}))))
 
 
 class _ProxyFake:

@@ -115,11 +115,33 @@ def desk_home() -> bool:
     return os.environ.get("NH_ORG_DESK_HOME", "1").strip().lower() not in ("0", "false", "off", "no")
 
 
+def sky_home() -> bool:
+    """Whether / is the sky (the default). NH_ORG_SKY_HOME=0 (and a restart) puts the desk back at /; the sky stays
+    at /sky.html either way."""
+    import os
+    return os.environ.get("NH_ORG_SKY_HOME", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _is_page(answer) -> bool:
+    return answer[0] == 304 or (answer[0] == 200 and "text/html" in (answer[1] or ""))
+
+
 def home(client: CoreClient) -> Tuple[int, str, bytes]:
-    """THE DESK IS THE .ORG HOME (the owner, 2026-12-08: "make it the home"). / is the engine's own /desk.html,
-    passed through as it is served on .com's home: one page for every door, which speaks the .org face's words
-    (Word first) by the host it is read on. The still page below stays the fallback: shown when the setting is
-    off, and whenever the engine does not hand back the desk, so the home never answers with an error page."""
+    """THE HEAVENS DECLARE (the owner, 2026-12-18: "Yes, .org opens on the Sky"). / is the engine's own /sky.html,
+    passed through as it is: read at "/", the sky opens on the levels tour, atom to galaxy, a verse at each level,
+    under Psalm 19:1. Every path it fetches (/music, /graph, /card/*, /passage, ...) passes through to the engine
+    below, as it always has. The checker stays .com's front door.
+
+    THE DESK (the owner, 2026-12-08: "make it the home") is the next fallback: shown when the sky is off, or when the
+    engine does not hand the sky back. The still page below stays the last fallback: shown when both are off, and
+    whenever the engine hands back neither, so the home never answers with an error page."""
+    if sky_home():
+        try:
+            answer = client.passthrough("GET", "/sky.html")
+        except CoreUnavailable:
+            answer = (0, "", b"")
+        if _is_page(answer):
+            return answer
     if desk_home():
         try:
             answer = client.passthrough("GET", "/desk.html")
